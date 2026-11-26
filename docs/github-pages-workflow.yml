@@ -1,0 +1,56 @@
+name: 실습 사이트 검증 및 배포
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 데이터 검증 및 정적 파일 준비
+    runs-on: ubuntu-latest
+    steps:
+      - name: 소스 가져오기
+        uses: actions/checkout@v6
+      - name: 실행 환경 준비
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: 데이터 처리 테스트
+        run: npm test
+      - name: 브라우저 테스트 도구 준비
+        run: npm ci
+      - name: 검증용 브라우저 준비
+        run: npx playwright install --with-deps chromium
+      - name: 브라우저 기능 검증
+        run: npm run test:e2e
+      - name: 정적 사이트 준비
+        run: npm run build
+      - name: 배포 파일 보관
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    name: GitHub Pages 배포
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Pages 설정 확인
+        uses: actions/configure-pages@v5
+      - name: 사이트 배포
+        id: deployment
+        uses: actions/deploy-pages@v4
