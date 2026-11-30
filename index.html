@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#116149" />
-    <meta name="description" content="회의실 예약, 제품 등록, 경비 정산으로 배우는 브라우저 자동화 실습실. 모든 실습 데이터는 나의 브라우저에 저장됩니다." />
+    <meta name="description" content="회의실 예약, 제품 등록, 경비 정산부터 휴가, 구매, 참가자, 문의, 배송, 자산, 프로젝트 업무까지 10개 폼으로 배우는 브라우저 자동화 실습실. 모든 데이터는 나의 브라우저에 저장됩니다." />
     <title>워크폼 — 업무 자동화 실습실</title>
     <link rel="icon" type="image/svg+xml" href="./public/favicon.svg" />
     <link rel="stylesheet" href="./src/styles.css" />
@@ -21,19 +21,47 @@
         <span class="brand-text">워크폼<span>업무 자동화 실습실</span></span>
       </a>
 
-      <div class="navigation-label">나의 실습 공간 <span>3</span></div>
+      <div class="navigation-label">나의 실습 공간 <span class="navigation-hint">옆으로 넘겨 선택</span><span class="module-count">10</span></div>
       <nav class="module-navigation" aria-label="업무 폼 선택">
-        <a href="#meetings" class="nav-item active" data-module="meetings" aria-current="page">
+        <a href="#meetings" class="nav-item active" data-module="meetings" data-testid="nav-meetings" aria-current="page">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 3V8M16.5 3V8M3.5 10H20.5M7.5 14H10M14 14H16.5M7.5 17.5H10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>회의실 예약</span><span class="nav-number" aria-hidden="true">01</span>
         </a>
-        <a href="#products" class="nav-item" data-module="products">
+        <a href="#products" class="nav-item" data-module="products" data-testid="nav-products">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3L21 7.5V16.5L12 21L3 16.5V7.5L12 3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M3.5 7.5L12 12L20.5 7.5M12 12V20.5M7.5 5.5L16.5 10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>제품 등록</span><span class="nav-number" aria-hidden="true">02</span>
         </a>
-        <a href="#expenses" class="nav-item" data-module="expenses">
+        <a href="#expenses" class="nav-item" data-module="expenses" data-testid="nav-expenses">
           <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 3L8 4.5L10 3L12 4.5L14 3L16 4.5L18 3V21L16 19.5L14 21L12 19.5L10 21L8 19.5L6 21V3Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M9 8.5H15M9 12H15M9 15.5H12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
           <span>경비 정산</span><span class="nav-number" aria-hidden="true">03</span>
+        </a>
+        <a href="#leaves" class="nav-item" data-module="leaves" data-testid="nav-leaves">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="15" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 3V8M16.5 3V8M3.5 10H20.5M8 15L10.5 17.5L16 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>휴가·근태 신청</span><span class="nav-number" aria-hidden="true">04</span>
+        </a>
+        <a href="#purchases" class="nav-item" data-module="purchases" data-testid="nav-purchases">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 4H5L7.5 15.5H18L21 7.5H6M9 11.5H18.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="19.5" r="1.5" stroke="currentColor" stroke-width="1.6"/><circle cx="17.5" cy="19.5" r="1.5" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>비품 구매 요청</span><span class="nav-number" aria-hidden="true">05</span>
+        </a>
+        <a href="#participants" class="nav-item" data-module="participants" data-testid="nav-participants">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="9" cy="7.5" r="3" stroke="currentColor" stroke-width="1.6"/><path d="M3 20V17.5C3 14.5 5.5 13 9 13C12.5 13 15 14.5 15 17.5V20M16 4.5C18 4.5 19.5 6 19.5 8C19.5 9.5 18.5 11 17 11.5M18 14C20 14.5 21 16 21 18V20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>교육·행사 참가자 등록</span><span class="nav-number" aria-hidden="true">06</span>
+        </a>
+        <a href="#inquiries" class="nav-item" data-module="inquiries" data-testid="nav-inquiries">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 4H18C19.7 4 21 5.3 21 7V14C21 15.7 19.7 17 18 17H10L5 21V17H6C4.3 17 3 15.7 3 14V7C3 5.3 4.3 4 6 4Z" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M7.5 8.5H16.5M7.5 12.5H13.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+          <span>고객 문의·수리 접수</span><span class="nav-number" aria-hidden="true">07</span>
+        </a>
+        <a href="#orders" class="nav-item" data-module="orders" data-testid="nav-orders">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 5H14V17H3V5ZM14 9H18L21 13V17H18M14 17H16M6 17H13M18 9V13H21" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6.5" cy="18" r="2.5" fill="#fff" stroke="currentColor" stroke-width="1.6"/><circle cx="17.5" cy="18" r="2.5" fill="#fff" stroke="currentColor" stroke-width="1.6"/></svg>
+          <span>배송 주문 등록</span><span class="nav-number" aria-hidden="true">08</span>
+        </a>
+        <a href="#assets" class="nav-item" data-module="assets" data-testid="nav-assets">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M8 21H16M12 17V21M8 10L10.5 12.5L16 7.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>사내 자산 대여·반납</span><span class="nav-number" aria-hidden="true">09</span>
+        </a>
+        <a href="#tasks" class="nav-item" data-module="tasks" data-testid="nav-tasks">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2" stroke="currentColor" stroke-width="1.6"/><path d="M7 8L8 9L10 7M13 8H17M7 13L8 14L10 12M13 13H17M7 18H10M13 18H17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span>프로젝트 업무 등록</span><span class="nav-number" aria-hidden="true">10</span>
         </a>
       </nav>
 

@@ -1,7 +1,8 @@
-import { MODULES, getExampleRecords, normalizeRecord, validateRecord, parseCSV, serializeCSV, mapImportRows, prepareBatch } from './domain.js';
+import { MODULES, getExampleRecords, normalizeRecord, validateRecord, parseCSV, serializeCSV, mapImportRows, prepareBatch, calculateLeaveDays, calculateTotal, validateTaskGraph } from './domain.js';
 
-const STORE_NAMES = ['meetings', 'products', 'expenses'];
+const STORE_NAMES = Object.keys(MODULES);
 const DB_NAME = 'workform-local-v1';
+const DB_VERSION = 2;
 const MAX_IMPORT_SIZE = 12 * 1024 * 1024;
 const workspace = document.querySelector('#workspace');
 const state = {
@@ -12,11 +13,19 @@ const state = {
 let database;
 let modalResolver;
 let modalFocus;
+let navigationVersion = 0;
 const channel = 'BroadcastChannel' in window ? new BroadcastChannel('workform-changes') : null;
 const icons = {
   calendar: '<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M16 3v4M8 3v4M3 11h18m-13 5h2m4 0h2"/>',
   box: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 5v9l9 5 9-5V8M12 13v9M7.5 5.5l9 5"/>',
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2V3Zm3 5h6m-6 4h6m-6 4h3"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  cart: '<path d="M3 4h2l3 12h11l2-8H6M9 21h.01M18 21h.01"/>',
+  users: '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6m2 4a5 5 0 0 1 3 5"/>',
+  message: '<path d="M21 11a8 8 0 0 1-8 8H7l-4 3V11a9 9 0 0 1 18 0ZM8 10h8m-8 4h5"/>',
+  truck: '<path d="M3 5h11v12H3V5Zm11 5h4l3 4v3h-7M7 17a2 2 0 1 0 0 4 2 2 0 0 0 0-4Zm11 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/>',
+  monitor: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
+  tasks: '<rect x="3" y="3" width="18" height="18" rx="3"/><path d="m7 8 1 1 2-2m3 1h4m-10 7 1 1 2-2m3 1h4"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   download: '<path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/>',
   upload: '<path d="M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4"/>',
@@ -35,16 +44,23 @@ const escape = (value = '') => String(value).replace(/[&<>"']/g, c => ({ '&': '&
 const number = value => new Intl.NumberFormat('ko-KR').format(Number(value) || 0);
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const config = () => MODULES[state.kind];
-const moduleIcon = kind => ({ meetings: 'calendar', products: 'box', expenses: 'receipt' })[kind];
+const moduleIcon = kind => MODULES[kind].icon || ({ meetings: 'calendar', products: 'box', expenses: 'receipt', leaves: 'clock', purchases: 'cart', participants: 'users', inquiries: 'message', orders: 'truck', assets: 'monitor', tasks: 'tasks' })[kind] || 'layers';
+const recordLabel = record => record.title || record.name || record.orderNumber || record.assetNumber || record.taskCode || record.id || '항목';
+const statusClass = value => ['판매 중', '완료', '반납 완료', '양호'].includes(value) ? 'success' : ['품절', '대여 중', '처리 중', '진행 중', '긴급', '점검 필요'].includes(value) ? 'warning' : 'neutral';
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1);
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
     request.onupgradeneeded = () => {
       for (const name of STORE_NAMES) if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name, { keyPath: 'id' });
     };
     request.onsuccess = () => {
-      request.result.onversionchange = () => request.result.close();
+      request.result.onversionchange = () => {
+        request.result.close();
+        database = null;
+        storageStatus('새로고침 필요', true);
+        notify('다른 탭에서 사이트가 업데이트되었습니다. 새로고침한 뒤 실습을 계속해 주세요.', 'error');
+      };
       resolve(request.result);
     };
     request.onerror = () => reject(request.error);
@@ -82,6 +98,7 @@ function saveRecords(kind, rows, editingId = null) {
           createdAt: editingId ? existing.find(r => r.id === editingId).createdAt : new Date(Date.now() + index).toISOString(),
           updatedAt: new Date().toISOString(),
         }));
+        if (kind === 'tasks') validateTaskLinks([...existing.filter(record => record.id !== editingId), ...saved]);
         for (const record of saved) store.put(record);
       } catch (error) { failure = error; tx.abort(); }
     };
@@ -94,11 +111,25 @@ function saveRecords(kind, rows, editingId = null) {
 function removeRecords(kind, ids) {
   return new Promise((resolve, reject) => {
     const tx = database.transaction(kind, 'readwrite');
-    for (const id of ids) tx.objectStore(kind).delete(id);
+    const store = tx.objectStore(kind);
+    let failure;
+    const remove = () => { for (const id of ids) store.delete(id); };
+    if (kind === 'tasks') {
+      const request = store.getAll();
+      request.onsuccess = () => {
+        try { validateTaskLinks(request.result.filter(record => !ids.includes(record.id))); remove(); }
+        catch (error) { failure = error; tx.abort(); }
+      };
+    } else remove();
     tx.oncomplete = () => { channel?.postMessage({ kind }); resolve(); };
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = () => reject(failure || tx.error);
+    tx.onabort = () => reject(failure || tx.error);
   });
+}
+
+function validateTaskLinks(records) {
+  const checked = validateTaskGraph(records);
+  if (!checked.valid) throw new Error(`${checked.errors.slice(0, 3).map(item => `${item.taskCode}: ${Object.values(item.errors).join(' ')}`).join(' ')} 선행 업무 연결을 확인해 주세요.`);
 }
 
 function notify(message, type = 'success') {
@@ -114,7 +145,7 @@ function notify(message, type = 'success') {
 function storageStatus(text = '이 브라우저에 저장', error = false) {
   const status = document.querySelector('#storage-status');
   status.textContent = text;
-  status.classList.toggle('storage-error', error);
+  status.classList.toggle('error', error);
 }
 
 function stats() {
@@ -129,10 +160,35 @@ function stats() {
     ['전체 재고', `${number(records.reduce((sum, r) => sum + r.stock, 0))}개`, '등록된 제품의 재고 합계', 'layers'],
     ['재고 금액', `${number(records.reduce((sum, r) => sum + r.price * r.stock, 0))}원`, '판매가 × 재고 수량', 'receipt'],
   ];
-  return [
+  if (state.kind === 'expenses') return [
     ['등록된 경비', `${number(records.length)}건`, '이 브라우저의 전체 경비', 'receipt'],
     ['전체 정산 금액', `${number(records.reduce((sum, r) => sum + r.amount, 0))}원`, '등록된 경비의 합계', 'layers'],
     ['이번 달 경비', `${number(records.filter(r => r.date.startsWith(today().slice(0, 7))).reduce((sum, r) => sum + r.amount, 0))}원`, today().slice(0, 7).replace('-', '년 ') + '월 기준', 'calendar'],
+  ];
+  const total = ['전체 등록', `${number(records.length)}건`, '이 브라우저의 전체 데이터', moduleIcon(state.kind)];
+  if (state.kind === 'leaves') return [total,
+    ['신청한 휴가', `${number(records.reduce((sum, record) => sum + calculateLeaveDays(record), 0))}일`, '주말 제외 · 반차 0.5일', 'calendar'],
+    ['신청자', `${new Set(records.map(record => record.employee)).size}명`, '등록된 신청자 수', 'users'],
+  ];
+  if (['purchases', 'orders'].includes(state.kind)) return [total,
+    ['전체 금액', `${number(records.reduce((sum, record) => sum + calculateTotal(record), 0))}원`, '수량 × 단가 합계', 'receipt'],
+    ['전체 수량', `${number(records.reduce((sum, record) => sum + record.quantity, 0))}개`, '등록한 품목의 수량 합계', 'box'],
+  ];
+  if (state.kind === 'participants') return [total,
+    ['등록된 과정', `${new Set(records.map(record => record.course)).size}개`, '참가자를 등록한 교육 과정', 'layers'],
+    ['오늘의 참가자', `${number(records.filter(record => record.date === today()).length)}명`, '교육 날짜 기준 · 로컬 정원 검사', 'calendar'],
+  ];
+  if (state.kind === 'inquiries') return [total,
+    ['처리 대기', `${number(records.filter(record => record.status !== '완료').length)}건`, '접수 또는 처리 중인 문의', 'message'],
+    ['긴급 문의', `${number(records.filter(record => record.priority === '긴급' && record.status !== '완료').length)}건`, '아직 완료되지 않은 긴급 문의', 'clock'],
+  ];
+  if (state.kind === 'assets') return [total,
+    ['대여 중', `${number(records.filter(record => record.status === '대여 중').length)}건`, '반납 전인 자산 대여 기록', 'monitor'],
+    ['반납 완료', `${number(records.filter(record => record.status === '반납 완료').length)}건`, '수정 화면에서 반납 처리', 'check'],
+  ];
+  return [total,
+    ['진행 중인 업무', `${number(records.filter(record => record.status !== '완료').length)}건`, '할 일 또는 진행 중인 업무', 'tasks'],
+    ['완료한 업무', `${number(records.filter(record => record.status === '완료').length)}건`, '프로젝트별 선행 업무 연결 검사', 'check'],
   ];
 }
 
@@ -157,7 +213,7 @@ function renderField(field) {
 }
 
 function attachmentField() {
-  if (state.kind === 'meetings') return '';
+  if (!['products', 'expenses'].includes(state.kind)) return '';
   const product = state.kind === 'products';
   const key = product ? 'image' : 'receipt';
   const data = state.draft[`${key}Data`];
@@ -170,7 +226,7 @@ function singleForm() {
   <form id="record-form" data-testid="form-${state.kind}" novalidate>
     <div id="form-result" role="status" aria-live="polite">${state.result ? `<div class="alert success">${icon('check')}${escape(state.result)}</div>` : ''}</div>
     <div class="form-helper-actions"><button type="button" class="button secondary small" data-action="fill-defaults" data-testid="fill-defaults">${icon('layers')}기본값 채우기</button><button type="button" class="button secondary small" data-action="fill-example" data-testid="fill-example">${icon('spark')}예시 데이터 채우기</button></div>
-    <div class="form-grid">${config().fields.map(renderField).join('')}${attachmentField()}</div>
+    <div class="form-grid">${config().fields.map(renderField).join('')}${attachmentField()}${computedSummary()}</div>
     <div class="form-actions"><button type="button" class="button ghost" data-action="reset-form">${state.editingId ? '수정 취소' : '입력 초기화'}</button><button type="submit" class="button primary" data-testid="submit-record" ${state.busy || state.attachmentBusy ? 'disabled' : ''}>${icon(state.editingId ? 'check' : 'plus')}${state.editingId ? '수정 내용 저장' : `${config().singular} 등록`}</button></div>
   </form>`;
 }
@@ -178,7 +234,7 @@ function singleForm() {
 function batchResult() {
   if (!state.batch) return '';
   const { errors, validRecords, total } = state.batch;
-  return `<div class="bulk-result" data-testid="bulk-result"><div class="alert ${errors.length ? 'error' : 'success'}" role="status">${icon(errors.length ? 'close' : 'check')}총 ${number(total)}행 · 정상 ${number(validRecords.length)}행 · 오류 ${number(errors.length)}행</div>${errors.length ? `<p class="field-hint">오류를 수정한 뒤 다시 검증해 주세요. 오류가 있으면 전체를 저장하지 않습니다.</p><ul class="validation-list">${errors.slice(0, 30).map(e => `<li><strong>${e.row}행</strong> ${escape(Object.values(e.errors).join(' '))}</li>`).join('')}</ul>${errors.length > 30 ? '<p>처음 30개 오류를 표시합니다.</p>' : ''}` : `<div class="table-wrap"><table><caption class="sr-only">일괄 입력 미리보기</caption><thead><tr>${config().columns.slice(0, 4).map(key => `<th scope="col">${escape(fieldLabel(key))}</th>`).join('')}</tr></thead><tbody>${validRecords.slice(0, 5).map(record => `<tr>${config().columns.slice(0, 4).map(key => `<td>${escape(formatCell(key, record[key]))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${total > 5 ? `<p class="field-hint">처음 5행을 미리 표시합니다. 저장 대상은 전체 ${number(total)}행입니다.</p>` : ''}`}</div>`;
+  return `<div class="bulk-result" data-testid="bulk-result"><div class="alert ${errors.length ? 'error' : 'success'}" role="status">${icon(errors.length ? 'close' : 'check')}총 ${number(total)}행 · 정상 ${number(validRecords.length)}행 · 오류 ${number(errors.length)}행</div>${errors.length ? `<p class="field-hint">오류를 수정한 뒤 다시 검증해 주세요. 오류가 있으면 전체를 저장하지 않습니다.</p><ul class="validation-list">${errors.slice(0, 30).map(e => `<li><strong>${e.row}행</strong> ${escape(Object.values(e.errors).join(' '))}</li>`).join('')}</ul>${errors.length > 30 ? '<p>처음 30개 오류를 표시합니다.</p>' : ''}` : `<div class="table-wrap"><table><caption class="sr-only">일괄 입력 미리보기</caption><thead><tr>${config().columns.slice(0, 4).map(key => `<th scope="col">${escape(fieldLabel(key))}</th>`).join('')}</tr></thead><tbody>${validRecords.slice(0, 5).map(record => `<tr>${config().columns.slice(0, 4).map(key => `<td>${escape(formatCell(key, cellValue(record, key)))}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${total > 5 ? `<p class="field-hint">처음 5행을 미리 표시합니다. 저장 대상은 전체 ${number(total)}행입니다.</p>` : ''}`}</div>`;
 }
 
 function bulkForm() {
@@ -200,15 +256,25 @@ function practiceCard() {
     products: ['예시 제품으로 입력과 등록을 연습하세요.', '같은 상품 코드를 넣어 중복을 확인하세요.', 'CSV로 여러 제품을 한 번에 등록하세요.'],
     expenses: ['경비 정보와 영수증 파일을 입력하세요.', '기타 항목을 선택해 필수 사유를 확인하세요.', 'JSON으로 내보내고 다시 가져오세요.'],
   };
-  return `<aside class="practice-card">${illustration()}<span class="practice-label">작게 시작하는 자동화</span><h2 class="practice-title">반복 업무를<br>자동화하는 첫걸음</h2><p class="practice-description">입력부터 검증, 등록, 삭제까지.<br>실제 업무처럼 차근차근 연습해 보세요.</p><ol class="practice-steps">${steps[state.kind].map(step => `<li>${escape(step)}</li>`).join('')}</ol><button class="button secondary" data-action="guide">실습 가이드 보기 ${icon('arrow')}</button><div class="tip-box">${icon('shield')}<span>입력한 데이터와 첨부파일은<br><strong>지금 사용하는 브라우저에만</strong> 저장됩니다.</span></div></aside>`;
+  const practice = config().practice || steps[state.kind] || ['예시 데이터를 채우고 항목을 등록하세요.', '파일로 내보내고 일괄 가져오기를 연습하세요.', '여러 항목을 선택해 로컬에서 삭제하세요.'];
+  return `<aside class="practice-card">${illustration()}<span class="practice-label">작게 시작하는 자동화</span><h2 class="practice-title">반복 업무를<br>자동화하는 첫걸음</h2><p class="practice-description">입력부터 검증, 등록, 삭제까지.<br>실제 업무처럼 차근차근 연습해 보세요.</p><ol class="practice-steps">${practice.map(step => `<li>${escape(step)}</li>`).join('')}</ol><button class="button secondary" data-action="guide">실습 가이드 보기 ${icon('arrow')}</button><div class="tip-box">${icon('shield')}<span>입력한 데이터와 첨부파일은<br><strong>지금 사용하는 브라우저에만</strong> 저장됩니다.</span></div></aside>`;
 }
 
-function fieldLabel(key) { return config().fields.find(f => f.key === key)?.label || key; }
+function fieldLabel(key) { return config().fields.find(f => f.key === key)?.label || ({ total: '합계 금액', days: '휴가 일수' })[key] || key; }
 function formatCell(key, value) {
-  if (['price', 'amount'].includes(key)) return `${number(value)}원`;
-  if (key === 'stock') return `${number(value)}개`;
+  if (['price', 'amount', 'unitPrice', 'total'].includes(key)) return `${number(value)}원`;
+  if (['stock', 'quantity'].includes(key)) return `${number(value)}개`;
+  if (key === 'days') return `${number(value)}일`;
   if (key === 'attendees') return `${number(value)}명`;
   return value ?? '';
+}
+function cellValue(record, key) {
+  return key === 'total' ? calculateTotal(record) : key === 'days' ? calculateLeaveDays(record) : record[key];
+}
+
+function computedSummary() {
+  if (!['leaves', 'purchases', 'orders'].includes(state.kind)) return '';
+  return `<div class="computed-summary field full" id="computed-summary" role="status" aria-live="polite"></div>`;
 }
 function filteredRecords() {
   const query = state.query.trim().toLocaleLowerCase();
@@ -218,7 +284,7 @@ function recordsTable() {
   const records = filteredRecords();
   const columns = config().columns;
   const allSelected = records.length && records.every(record => state.selected.has(record.id));
-  return `<div class="table-wrap"><table><caption class="sr-only">등록된 ${escape(config().singular)} 목록</caption><thead><tr><th class="checkbox-cell" scope="col"><input type="checkbox" data-action="select-all" data-testid="select-all" aria-label="검색 결과 전체 선택" ${allSelected ? 'checked' : ''} ${!records.length ? 'disabled' : ''}></th>${columns.map(key => `<th scope="col">${escape(fieldLabel(key))}</th>`).join('')}<th scope="col" class="actions-heading">관리</th></tr></thead><tbody>${records.map(record => `<tr data-testid="record-${escape(record.id)}" ${state.selected.has(record.id) ? 'class="selected"' : ''}><td class="checkbox-cell"><input type="checkbox" data-action="select-row" data-id="${escape(record.id)}" aria-label="${escape(record.title || record.name)} 선택" ${state.selected.has(record.id) ? 'checked' : ''}></td>${columns.map((key, index) => `<td>${key === 'status' ? `<span class="badge ${record[key] === '판매 중' ? 'success' : record[key] === '품절' ? 'warning' : 'neutral'}">${escape(record[key])}</span>` : `<span class="${index === 0 ? 'cell-primary' : ''}">${escape(formatCell(key, record[key]))}</span>`}${index === 0 && (record.imageName || record.receiptName) ? '<span class="cell-secondary">첨부파일 포함</span>' : ''}</td>`).join('')}<td><div class="row-actions"><button class="icon-button" type="button" data-action="edit" data-id="${escape(record.id)}" data-testid="edit-${escape(record.id)}" aria-label="${escape(record.title || record.name)} 수정">${icon('edit')}</button><button class="icon-button danger" type="button" data-action="delete" data-id="${escape(record.id)}" data-testid="delete-${escape(record.id)}" aria-label="${escape(record.title || record.name)} 삭제">${icon('trash')}</button></div></td></tr>`).join('')}</tbody></table>${!records.length ? `<div class="empty-state"><div class="empty-icon">${icon(moduleIcon(state.kind))}</div><h3>${state.query ? '검색 결과가 없습니다' : `아직 등록된 ${config().singular}이 없습니다`}</h3><p>${state.query ? '다른 검색어로 다시 찾아보세요.' : '예시 데이터 채우기로 첫 번째 항목을 등록해 보세요.'}</p></div>` : ''}</div><div class="table-footer"><span>전체 ${number(state.records.length)}건${state.query ? ` · 검색 ${number(records.length)}건` : ''}</span><span>선택 ${number(state.selected.size)}건 · 이 브라우저의 데이터</span></div>`;
+  return `<div class="table-wrap"><table><caption class="sr-only">등록된 ${escape(config().singular)} 목록</caption><thead><tr><th class="checkbox-cell" scope="col"><input type="checkbox" data-action="select-all" data-testid="select-all" aria-label="검색 결과 전체 선택" ${allSelected ? 'checked' : ''} ${!records.length ? 'disabled' : ''}></th>${columns.map(key => `<th scope="col">${escape(fieldLabel(key))}</th>`).join('')}<th scope="col" class="actions-heading">관리</th></tr></thead><tbody>${records.map(record => `<tr data-testid="record-${escape(record.id)}" ${state.selected.has(record.id) ? 'class="selected"' : ''}><td class="checkbox-cell"><input type="checkbox" data-action="select-row" data-id="${escape(record.id)}" aria-label="${escape(recordLabel(record))} 선택" ${state.selected.has(record.id) ? 'checked' : ''}></td>${columns.map((key, index) => `<td>${key === 'status' ? `<span class="badge ${statusClass(record[key])}">${escape(record[key])}</span>` : `<span class="${index === 0 ? 'cell-primary' : ''}">${escape(formatCell(key, cellValue(record, key)))}</span>`}${index === 0 && (record.imageName || record.receiptName) ? '<span class="cell-secondary">첨부파일 포함</span>' : ''}</td>`).join('')}<td><div class="row-actions"><button class="icon-button" type="button" data-action="edit" data-id="${escape(record.id)}" data-testid="edit-${escape(record.id)}" aria-label="${escape(recordLabel(record))} 수정">${icon('edit')}</button><button class="icon-button danger" type="button" data-action="delete" data-id="${escape(record.id)}" data-testid="delete-${escape(record.id)}" aria-label="${escape(recordLabel(record))} 삭제">${icon('trash')}</button></div></td></tr>`).join('')}</tbody></table>${!records.length ? `<div class="empty-state"><div class="empty-icon">${icon(moduleIcon(state.kind))}</div><h3>${state.query ? '검색 결과가 없습니다' : `아직 등록된 항목이 없습니다`}</h3><p>${state.query ? '다른 검색어로 다시 찾아보세요.' : '예시 데이터 채우기로 첫 번째 항목을 등록해 보세요.'}</p></div>` : ''}</div><div class="table-footer"><span>전체 ${number(state.records.length)}건${state.query ? ` · 검색 ${number(records.length)}건` : ''}</span><span>선택 ${number(state.selected.size)}건 · 이 브라우저의 데이터</span></div>`;
 }
 
 function recordsPanel() {
@@ -239,6 +305,7 @@ function render() {
   <div class="workspace-grid"><section class="panel form-panel" aria-label="${escape(config().label)} 입력"><div class="mode-tabs" role="tablist" aria-label="입력 방식"><button class="mode-tab ${state.mode === 'single' ? 'active' : ''}" type="button" role="tab" aria-selected="${state.mode === 'single'}" data-action="mode-single" data-testid="mode-single">${icon('edit')}직접 입력</button><button class="mode-tab ${state.mode === 'bulk' ? 'active' : ''}" type="button" role="tab" aria-selected="${state.mode === 'bulk'}" data-action="mode-bulk" data-testid="mode-bulk">${icon('layers')}일괄 입력</button></div><div class="form-panel-body">${state.mode === 'single' ? singleForm() : bulkForm()}</div></section>${practiceCard()}</div>
   ${recordsPanel()}<div class="local-banner">${icon('shield')}<span>나만의 실습 공간입니다. 모든 변경은 이 브라우저에만 반영됩니다.</span><button class="button ghost small" data-action="storage-guide">저장 방식 알아보기 ${icon('arrow')}</button></div><footer class="page-footer"><span>워크폼 · 업무 자동화 실습실</span><span>매일의 반복을, 더 간단하게.</span></footer>`;
   updateConditionalFields();
+  document.querySelector('[data-module].active')?.scrollIntoView({ behavior: 'instant', block: 'nearest', inline: 'nearest' });
 }
 
 function renderRecords() {
@@ -258,15 +325,24 @@ function readForm() {
 }
 
 function updateConditionalFields() {
-  if (state.kind !== 'expenses' || state.mode !== 'single') return;
-  const category = document.querySelector('[name="category"]');
-  const memo = document.querySelector('[name="memo"]');
-  const required = category?.value === '기타';
-  if (memo) {
-    memo.required = required;
-    memo.placeholder = required ? '기타 비용의 사용 사유를 입력해 주세요.' : '추가 설명을 입력해 주세요.';
-    const label = memo.closest('.field').querySelector('label');
-    label.innerHTML = `${escape(fieldLabel('memo'))} ${required ? '<span class="required">*</span>' : '<span class="optional">선택</span>'}`;
+  if (state.mode !== 'single') return;
+  const raw = readForm();
+  const conditions = config().conditionalRequired || (state.kind === 'expenses' ? { memo: { field: 'category', value: '기타' } } : {});
+  for (const [key, rule] of Object.entries(conditions)) {
+    const input = document.querySelector(`#record-form [name="${key}"]`);
+    if (!input) continue;
+    const value = rule.field === 'total' ? calculateTotal(normalizeRecord(state.kind, raw)) : raw[rule.field];
+    const conditional = rule.operator === 'gte' ? value >= rule.value : Array.isArray(rule.value) ? rule.value.includes(value) : value === rule.value;
+    const required = config().fields.find(field => field.key === key).required || conditional;
+    input.required = Boolean(required);
+    input.closest('.field').querySelector('label').innerHTML = `${escape(fieldLabel(key))} ${required ? '<span class="required">*</span>' : '<span class="optional">선택</span>'}`;
+  }
+  const summary = document.querySelector('#computed-summary');
+  if (summary) {
+    const record = normalizeRecord(state.kind, raw);
+    const leave = state.kind === 'leaves';
+    const value = leave ? calculateLeaveDays(record) : calculateTotal(record);
+    summary.innerHTML = `<span>${leave ? '신청 휴가 일수' : '합계 금액'}</span><strong>${number(value)}${leave ? '일' : '원'}</strong><small>${leave ? '주말 제외 · 반차 0.5일 · 공휴일은 별도로 반영하지 않습니다.' : '수량 × 단가로 자동 계산됩니다.'}</small>`;
   }
 }
 
@@ -336,16 +412,19 @@ function parseInput(text) {
 }
 
 async function previewBatch() {
+  const kind = state.kind;
   try {
     const { rows, backup } = parseInput(state.bulkText);
     if (!rows.length) throw new Error('입력할 데이터 행이 없습니다.');
     if (rows.length > 1000 && !backup) throw new Error('일반 입력은 최대 1,000행까지 지원합니다. 파일을 나누어 주세요. 워크폼 JSON 백업은 전체 복원을 지원합니다.');
-    state.records = await readRecords();
-    state.batch = prepareBatch(state.kind, rows, state.records);
+    const records = await readRecords(kind);
+    if (kind !== state.kind) return;
+    state.records = records;
+    state.batch = prepareBatch(kind, rows, records);
     render();
     if (state.batch.errors.length) notify('오류가 있는 행을 수정해 주세요. 아직 저장되지 않았습니다.', 'error');
     else notify(`${number(rows.length)}행 검증 완료. 일괄 등록을 눌러 저장하세요.`);
-  } catch (error) { state.batch = null; render(); notify(error.message, 'error'); }
+  } catch (error) { if (kind !== state.kind) return; state.batch = null; render(); notify(error.message, 'error'); }
 }
 
 async function saveBatch() {
@@ -377,20 +456,21 @@ async function importFile(file) {
   } catch (error) { notify(error.message, 'error'); }
 }
 
-function download(contents, type, extension) {
+function download(contents, type, extension, kind = state.kind) {
   const blob = new Blob([contents], { type });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
-  anchor.href = url; anchor.download = `워크폼_${config().label.replaceAll(' ', '_')}_${today()}.${extension}`;
+  anchor.href = url; anchor.download = `워크폼_${MODULES[kind].label.replaceAll(' ', '_')}_${today()}.${extension}`;
   document.body.append(anchor); anchor.click(); anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function exportData(format) {
+  const kind = state.kind;
   try {
-    const records = await readRecords();
-    if (format === 'csv') download(serializeCSV(state.kind, records), 'text/csv;charset=utf-8', 'csv');
-    else download(JSON.stringify({ format: 'workform', version: 1, module: state.kind, exportedAt: new Date().toISOString(), records }, null, 2), 'application/json;charset=utf-8', 'json');
+    const records = await readRecords(kind);
+    if (format === 'csv') download(serializeCSV(kind, records), 'text/csv;charset=utf-8', 'csv', kind);
+    else download(JSON.stringify({ format: 'workform', version: 1, module: kind, exportedAt: new Date().toISOString(), records }, null, 2), 'application/json;charset=utf-8', 'json', kind);
     notify(`${number(records.length)}건을 ${format.toUpperCase()} 파일로 내보냈습니다.${format === 'csv' ? ' 첨부파일은 JSON 백업에 포함됩니다.' : ''}`);
   } catch (error) { notify(storageError(error), 'error'); }
 }
@@ -435,30 +515,45 @@ async function deleteItems(ids) {
 }
 
 function showGuide(storageOnly = false) {
-  const storage = `<section class="guide-section"><h3>데이터는 어디에 저장되나요?</h3><p>등록한 데이터와 첨부파일은 현재 브라우저의 IndexedDB에 저장됩니다. 데이터 입력·수정·가져오기·삭제는 모두 이 저장소에만 반영됩니다.</p><p>다른 기기나 브라우저에는 별도의 실습 공간이 만들어집니다. 같은 브라우저의 다른 탭에는 변경 사항이 반영됩니다. 브라우저 데이터를 지우면 저장 내용도 사라지므로 JSON 파일로 백업해 주세요.</p><p>CSV는 표 데이터를 옮길 때, JSON은 첨부파일을 포함해 백업할 때 사용하세요. 같은 상품 코드나 겹치는 회의 예약을 가져오면 검증 오류가 표시됩니다.</p><div class="alert info">회의실 충돌, 상품 코드 중복 검사는 각 사용자의 로컬 데이터 기준으로 동작합니다.</div></section>`;
+  const storage = `<section class="guide-section"><h3>데이터는 어디에 저장되나요?</h3><p>등록한 데이터와 첨부파일은 현재 브라우저의 IndexedDB에 저장됩니다. 데이터 입력·수정·가져오기·삭제는 모두 이 저장소에만 반영됩니다.</p><p>다른 기기나 브라우저에는 별도의 실습 공간이 만들어집니다. 같은 브라우저의 다른 탭에는 변경 사항이 반영됩니다. 브라우저 데이터를 지우면 저장 내용도 사라지므로 JSON 파일로 백업해 주세요.</p><p>CSV는 표 데이터를 옮길 때, JSON은 첨부파일을 포함해 백업할 때 사용하세요. 같은 상품 코드나 겹치는 회의 예약을 가져오면 검증 오류가 표시됩니다.</p><div class="alert info">예약·대여 기간, 교육 정원, 상품·주문 코드와 선행 업무 검사는 각 사용자의 로컬 데이터 기준으로 동작합니다. 기존 3개 업무의 저장 내용도 그대로 유지됩니다.</div></section>`;
   const code = `await page.getByTestId('nav-meetings').click();\nawait page.getByTestId('fill-example').click();\nawait page.getByTestId('submit-record').click();\nawait page.getByTestId('select-all').check();\nawait page.getByTestId('delete-selected').click();\nawait page.getByTestId('confirm-action').click();`;
-  showModal(storageOnly ? '브라우저 로컬 저장 안내' : '브라우저 자동화 실습 가이드', `${!storageOnly ? `<section class="guide-section"><span class="practice-label">입력부터 삭제까지</span><h3>세 가지 업무로 자동화를 연습하세요</h3><div class="scenario-grid"><div class="scenario-card"><strong>01 · 회의실 예약</strong><p>날짜·시간 입력과 예약 충돌 검증</p></div><div class="scenario-card"><strong>02 · 제품 등록</strong><p>선택 목록·이미지 첨부와 중복 검증</p></div><div class="scenario-card"><strong>03 · 경비 정산</strong><p>조건부 필수값·영수증과 금액 계산</p></div></div></section><section class="guide-section"><h3>기본값과 예시 데이터</h3><p>기본값 채우기는 비어 있는 필드만 채웁니다. 예시 데이터 채우기는 폼 전체를 새로운 예시로 채우고, 일괄 입력의 예시 버튼은 3행을 채웁니다. 등록 버튼을 누르면 로컬 저장소에 반영됩니다.</p><h3>안정적인 자동화 선택자</h3><p>모든 주요 버튼과 입력 항목에 고정된 data-testid가 있습니다. Playwright에서 다음처럼 사용할 수 있습니다.</p><pre class="guide-code"><code>${escape(code)}</code></pre><p class="field-hint">입력 항목: field-업무키-필드키 · 업무키: meetings, products, expenses</p></section>` : ''}${storage}`, '<button class="button primary" data-modal-close>확인했어요</button>', true);
+  showModal(storageOnly ? '브라우저 로컬 저장 안내' : '브라우저 자동화 실습 가이드', `${!storageOnly ? `<section class="guide-section"><span class="practice-label">입력부터 삭제까지</span><h3>10가지 업무로 자동화를 연습하세요</h3><div class="scenario-grid">${STORE_NAMES.map((kind, index) => `<div class="scenario-card"><strong>${String(index + 1).padStart(2, '0')} · ${escape(MODULES[kind].label)}</strong><p>${escape(MODULES[kind].practice?.[0] || MODULES[kind].description)}</p></div>`).join('')}</div></section><section class="guide-section"><h3>기본값과 예시 데이터</h3><p>기본값 채우기는 비어 있는 필드만 채웁니다. 예시 데이터 채우기는 폼 전체를 새로운 예시로 채우고, 일괄 입력의 예시 버튼은 3행을 채웁니다. 등록 버튼을 누르면 로컬 저장소에 반영됩니다.</p><h3>안정적인 자동화 선택자</h3><p>모든 주요 버튼과 입력 항목에 고정된 data-testid가 있습니다. Playwright에서 다음처럼 사용할 수 있습니다.</p><pre class="guide-code"><code>${escape(code)}</code></pre><p class="field-hint">입력 항목: field-업무키-필드키 · 업무키: ${escape(STORE_NAMES.join(', '))}</p></section>` : ''}${storage}`, '<button class="button primary" data-modal-close>확인했어요</button>', true);
 }
 
 function defaults() {
   const example = getExampleRecords(state.kind, today())[0];
   if (state.kind === 'meetings') return { ...example, title: '팀 정기 회의', organizer: '김민수', date: today(), startTime: '09:00', endTime: '10:00', attendees: 4, notes: '' };
   if (state.kind === 'products') return { ...example, sku: 'PRACTICE-001', name: '예시 제품', category: '사무용품', price: 10000, stock: 10, status: '판매 중' };
-  return { ...example, title: '업무 경비', claimant: '김민수', date: today(), category: '식비', amount: 12000, payment: '법인카드', memo: '' };
+  if (state.kind === 'expenses') return { ...example, title: '업무 경비', claimant: '김민수', date: today(), category: '식비', amount: 12000, payment: '법인카드', memo: '' };
+  return example;
 }
 
 function uniqueExample() {
   const example = { ...getExampleRecords(state.kind, today())[0] };
-  if (state.kind === 'products') {
+  const uniqueKey = { products: 'sku', orders: 'orderNumber', tasks: 'taskCode' }[state.kind];
+  if (uniqueKey) {
     let index = 1;
-    const base = example.sku;
-    while (state.records.some(r => r.sku.toLowerCase() === example.sku.toLowerCase() && r.id !== state.editingId)) example.sku = `${base}-${++index}`;
+    const base = example[uniqueKey];
+    while (state.records.some(record => String(record[uniqueKey]).toLowerCase() === example[uniqueKey].toLowerCase() && record.id !== state.editingId && (state.kind !== 'tasks' || record.project.toLowerCase() === example.project.toLowerCase()))) example[uniqueKey] = `${base}-${++index}`;
   }
-  if (state.kind === 'meetings') {
+  if (state.kind === 'participants') {
+    const [local, domain] = example.email.split('@');
+    let index = 1;
+    while (state.records.some(record => record.email.toLowerCase() === example.email.toLowerCase() && record.course === example.course && record.date === example.date && record.session === example.session && record.id !== state.editingId)) example.email = `${local}+${++index}@${domain}`;
+  }
+  if (['meetings', 'leaves', 'assets', 'participants'].includes(state.kind)) {
     let offset = 0;
-    while (!validateRecord('meetings', example, state.records, state.editingId).valid && offset < 365) {
+    const originalStart = example.startDate;
+    const originalEnd = example.endDate;
+    while (!validateRecord(state.kind, example, state.records, state.editingId).valid && offset < 366) {
       const date = new Date(`${today()}T12:00:00`); date.setDate(date.getDate() + ++offset);
-      example.date = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+      if (['leaves', 'assets'].includes(state.kind)) {
+        const shifted = value => {
+          const shiftedDate = new Date(`${value}T12:00:00`); shiftedDate.setDate(shiftedDate.getDate() + offset);
+          return `${shiftedDate.getFullYear()}-${String(shiftedDate.getMonth() + 1).padStart(2, '0')}-${String(shiftedDate.getDate()).padStart(2, '0')}`;
+        };
+        example.startDate = shifted(originalStart); example.endDate = shifted(originalEnd);
+      } else example.date = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
     }
   }
   return example;
@@ -542,7 +637,7 @@ workspace.addEventListener('input', event => {
     document.querySelector('#batch-result').innerHTML = '';
     document.querySelector('[data-testid="bulk-save"]').disabled = true;
   }
-  if (event.target.name === 'category') updateConditionalFields();
+  if (event.target.closest('#record-form')) updateConditionalFields();
 });
 workspace.addEventListener('change', event => {
   const target = event.target;
@@ -556,7 +651,7 @@ workspace.addEventListener('change', event => {
   }
   if (target.id === 'import-file') void importFile(target.files[0]);
   if (target.id === 'attachment-file') void loadAttachment(target.files[0]);
-  if (target.name === 'category') updateConditionalFields();
+  if (target.closest('#record-form')) updateConditionalFields();
 });
 
 document.querySelector('#modal-root').addEventListener('click', event => {
@@ -582,7 +677,12 @@ window.addEventListener('hashchange', async () => {
   if (state.busy || state.attachmentBusy) { history.replaceState(null, '', `#${state.kind}`); notify('저장 작업이 끝난 뒤 이동해 주세요.', 'error'); return; }
   state.kind = kind; state.mode = 'single'; state.draft = {}; state.editingId = null; state.result = '';
   state.selected.clear(); state.query = ''; state.bulkText = ''; state.batch = null;
-  try { state.records = await readRecords(kind); render(); window.scrollTo(0, 0); }
+  const version = ++navigationVersion;
+  try {
+    const records = await readRecords(kind);
+    if (version !== navigationVersion) return;
+    state.records = records; render(); window.scrollTo(0, 0);
+  }
   catch (error) { notify(storageError(error), 'error'); }
 });
 if (channel) channel.onmessage = async event => {

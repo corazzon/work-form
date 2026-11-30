@@ -1,5 +1,8 @@
 import { defineConfig } from '@playwright/test';
 
+const port = process.env.PORT || '4173';
+const baseURL = `http://127.0.0.1:${port}`;
+
 export default defineConfig({
   testDir: './tests',
   testMatch: '**/*.spec.js',
@@ -7,6 +10,6 @@ export default defineConfig({
   timeout: 30000,
   expect: { timeout: 8000 },
   reporter: 'list',
-  use: { baseURL: 'http://127.0.0.1:4173', browserName: 'chromium', headless: true, screenshot: 'only-on-failure', trace: 'retain-on-failure' },
-  webServer: { command: 'npm run dev', url: 'http://127.0.0.1:4173', reuseExistingServer: !process.env.CI, timeout: 10000 },
+  use: { baseURL, browserName: 'chromium', headless: true, screenshot: 'only-on-failure', trace: 'retain-on-failure' },
+  webServer: { command: 'npm run dev', env: { PORT: port }, url: baseURL, reuseExistingServer: !process.env.CI, timeout: 10000 },
 });

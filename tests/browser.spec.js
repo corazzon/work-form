@@ -160,12 +160,12 @@ test('TSV의 마지막 빈 열을 유지하고 잘못된 업무 백업을 거절
   await expect(rows(page)).toHaveCount(0);
 });
 
-test('로컬 저장소는 브라우저별로 격리되고 서버에 변경 요청을 보내지 않는다', async ({ page, browser }) => {
+test('로컬 저장소는 브라우저별로 격리되고 서버에 변경 요청을 보내지 않는다', async ({ page, browser, baseURL }) => {
   const mutations = [];
   const remote = [];
   page.on('request', request => {
     if (!['GET', 'HEAD'].includes(request.method())) mutations.push(request.url());
-    if (!request.url().startsWith('http://127.0.0.1:4173') && !request.url().startsWith('data:')) remote.push(request.url());
+    if (!request.url().startsWith(baseURL) && !request.url().startsWith('data:')) remote.push(request.url());
   });
   await open(page);
   await page.getByTestId('fill-example').click();
@@ -173,7 +173,7 @@ test('로컬 저장소는 브라우저별로 격리되고 서버에 변경 요�
   await expect(rows(page)).toHaveCount(1);
   const isolated = await browser.newContext();
   const isolatedPage = await isolated.newPage();
-  await isolatedPage.goto('http://127.0.0.1:4173');
+  await isolatedPage.goto(baseURL);
   await expect(isolatedPage.getByTestId('form-meetings')).toBeVisible();
   await expect(rows(isolatedPage)).toHaveCount(0);
   await isolated.close();
